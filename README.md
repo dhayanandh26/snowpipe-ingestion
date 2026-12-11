@@ -2,25 +2,25 @@
 
 > **Status:** Setup scripts and SQL are written. Pipeline not yet run end-to-end. Will update this section after running it.
 
-Automated batch ingestion: CSV files uploaded to AWS S3 are loaded into a Snowflake table by Snowpipe (`AUTO_INGEST`). The sample data in `sample_data/transactions_sample.csv` is synthetic.
+Batch ingestion setup using **Snowflake internal stage + Snowpipe (`COPY INTO`, `ALTER PIPE ... REFRESH`, `COPY_HISTORY`)**. The sample data in `sample_data/transactions_sample.csv` is synthetic.
+
+## Note on storage
+This project uses a Snowflake internal stage to stay free-tier friendly. The same pipe pattern works with S3 + auto-ingest (SQS), which is documented as a next step.
 
 ## Architecture
 
 ```text
-Local CSV -> S3 (s3://<BUCKET>/incoming/)
-                | S3 event notification
+Local CSV -> Snowflake Internal Stage (@INGEST_DB.RAW.INTERNAL_STAGE)
+                | ALTER PIPE ... REFRESH
                 v
-             SQS (managed by Snowflake)
-                |
-                v
-Snowpipe (AUTO_INGEST) -> COPY INTO -> INGEST_DB.RAW.TRANSACTIONS
+           Snowpipe (TXN_PIPE) -> COPY INTO -> INGEST_DB.RAW.TRANSACTIONS
 ```
 
 ## Prerequisites
 
-- AWS account with AWS CLI configured (`aws configure`)
-- Snowflake account (trial is fine)
+- Snowflake account (free trial works; no AWS account or card required for the internal stage setup)
 - Git
+- Optional (only for the S3 next step): AWS account and AWS CLI (`aws configure`)
 
 ## Project Structure
 
@@ -29,48 +29,53 @@ snowpipe-ingestion/
 ├── README.md
 ├── docs/
 │   └── setup.md
-├── iam/
+├── iam/                         # Optional AWS S3 policies for next step
 │   ├── s3_read_policy.json
 │   └── trust_policy.json
 ├── sample_data/
 │   └── transactions_sample.csv
 ├── scripts/
-│   └── upload_to_s3.sh
+│   └── upload_to_s3.sh          # Optional AWS S3 upload script
 └── sql/
-    ├── 01_snowflake_setup.sql
-    ├── 02_pipe_setup.sql
-    ├── 03_verify.sql
-    └── 04_cleanup.sql
+    ├── 01_snowflake_setup.sql   # DB, schema, table, CSV file format, internal stage
+    ├── 02_pipe_setup.sql        # Snowpipe definition reading @INTERNAL_STAGE
+    ├── 03_verify.sql            # LIST stage, ALTER PIPE REFRESH, COPY_HISTORY, SELECT
+    ├── 04_cleanup.sql           # Drop pipe, stages, and database
+    └── aws_s3_auto_ingest.sql   # Optional S3 + SQS AUTO_INGEST setup
 ```
 
-## Setup (run in this order)
+## Setup (Free-Tier Internal Stage)
 
-1. **AWS — Create S3 bucket**: Create an S3 bucket `<BUCKET>` (keep Block all public access ON) and create an `incoming/` folder inside it.
-2. **Snowflake — Storage integration & table**: Replace `<ACCOUNT_ID>` and `<BUCKET>` locally in `sql/01_snowflake_setup.sql` and run it as `ACCOUNTADMIN`. Copy `STORAGE_AWS_IAM_USER_ARN` and `STORAGE_AWS_EXTERNAL_ID` from the `DESC INTEGRATION S3_INT;` output.
-3. **AWS — IAM role & trust policy**: Create IAM role `snowflake-s3-role`, attach an inline policy using `iam/s3_read_policy.json` (replace `<BUCKET>`), and update its Trust Policy using `iam/trust_policy.json` with the `STORAGE_AWS_IAM_USER_ARN` and `STORAGE_AWS_EXTERNAL_ID` values from step 2.
-4. **Snowflake — Stage & Pipe**: Replace `<BUCKET>` locally in `sql/02_pipe_setup.sql` and run it. Copy the `notification_channel` (SQS ARN) from `SHOW PIPES`.
-5. **AWS — S3 event notification**: On `<BUCKET>` -> Properties -> Event notifications, create an event notification on prefix `incoming/` for **All object create events** sending to the SQS ARN copied in step 4.
-6. **Upload sample CSV**:
-   ```bash
-   ./scripts/upload_to_s3.sh <BUCKET> sample_data/transactions_sample.csv
-   ```
-7. **Verify**: Run `sql/03_verify.sql` in Snowflake (`COPY_HISTORY` and `SELECT * FROM INGEST_DB.RAW.TRANSACTIONS`). Expected result: file status `LOADED` and `5` rows in the table.
+1. **Create database, table, file format, and internal stage**:
+   Run `sql/01_snowflake_setup.sql` in a Snowflake Worksheet.
+2. **Create Snowpipe**:
+   Run `sql/02_pipe_setup.sql` in a Snowflake Worksheet.
+3. **Upload `sample_data/transactions_sample.csv` to `@INGEST_DB.RAW.INTERNAL_STAGE`**:
+   - **Option A (Snowsight UI)**: Go to **Data -> Databases -> INGEST_DB -> RAW -> Stages -> INTERNAL_STAGE -> + Files** and upload `sample_data/transactions_sample.csv`.
+   - **Option B (SnowSQL CLI)**:
+     ```sql
+     PUT file://sample_data/transactions_sample.csv @INGEST_DB.RAW.INTERNAL_STAGE AUTO_COMPRESS=TRUE;
+     ```
+4. **Refresh pipe and verify**:
+   Run `sql/03_verify.sql` (`ALTER PIPE INGEST_DB.RAW.TXN_PIPE REFRESH;`, `SYSTEM$PIPE_STATUS`, `COPY_HISTORY`, and `SELECT * FROM INGEST_DB.RAW.TRANSACTIONS`). Expected result: status `LOADED` and `5` rows in the table.
 
-For detailed console instructions with screenshot placeholders, see `docs/setup.md`.
+## Next Step: AWS S3 + Auto-Ingest (SQS)
+
+When extending this pipeline to an AWS account, follow the S3 + SQS auto-ingest walkthrough in `docs/setup.md` using `sql/aws_s3_auto_ingest.sql`, `iam/s3_read_policy.json`, `iam/trust_policy.json`, and `scripts/upload_to_s3.sh`.
 
 ## Common Errors
 
 | Error | Fix |
 | --- | --- |
-| Access Denied on stage | Verify `STORAGE_AWS_IAM_USER_ARN` and `sts:ExternalId` in the IAM role trust policy match `DESC INTEGRATION S3_INT` |
-| Pipe does not load automatically | Check S3 event notification prefix (`incoming/`) and destination SQS ARN from `SHOW PIPES` |
+| Pipe does not load internal stage file | Internal stages require running `ALTER PIPE INGEST_DB.RAW.TXN_PIPE REFRESH;` manually |
 | File loaded with 0 rows | Check `first_error_message` in `COPY_HISTORY` |
 | Date parse error | Ensure `txn_time` uses `YYYY-MM-DD HH24:MI:SS` |
+| Access Denied on optional S3 stage | Verify `STORAGE_AWS_IAM_USER_ARN` and `sts:ExternalId` in `iam/trust_policy.json` |
 
 ## Cleanup
 
-Run `sql/04_cleanup.sql` in Snowflake, then delete the uploaded objects, S3 bucket, and `snowflake-s3-role` IAM role in AWS.
+Run `sql/04_cleanup.sql` in Snowflake (and set warehouse auto-suspend to avoid unnecessary trial credit usage). If you also tested the optional AWS S3 step, delete the S3 objects, bucket, and `snowflake-s3-role` IAM role.
 
 ## Notes
 
-- Replace all `<ACCOUNT_ID>`, `<BUCKET>`, `<STORAGE_AWS_IAM_USER_ARN>`, and `<STORAGE_AWS_EXTERNAL_ID>` placeholders locally. Do not commit real account IDs, keys, or secrets.
+- Do not commit `.env` files, real account IDs, or keys.

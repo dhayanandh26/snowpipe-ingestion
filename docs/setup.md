@@ -1,88 +1,60 @@
-# Detailed Setup Guide (AWS + Snowflake)
+# Detailed Setup Guide
 
-Follow the steps below in exact order so the Snowflake `STORAGE_AWS_IAM_USER_ARN`, `STORAGE_AWS_EXTERNAL_ID`, and Snowpipe SQS `notification_channel` ARN are available when needed.
-
-> Replace placeholders (`<ACCOUNT_ID>`, `<BUCKET>`, `<REGION>`, `<STORAGE_AWS_IAM_USER_ARN>`, `<STORAGE_AWS_EXTERNAL_ID>`) locally without committing real credentials.
+This guide starts with the **100% free Snowflake internal stage** setup (no AWS account or credit card required), followed by the optional **AWS S3 + SQS Auto-Ingest** next step.
 
 ---
 
-## Step 1: Create the S3 Bucket (`incoming/` folder)
+## Part 1: Snowflake Internal Stage + Snowpipe (Recommended Free-Tier Path)
 
-1. Open **AWS Console -> S3 -> Create bucket**.
-2. Set a globally unique **Bucket name** (for example, `<BUCKET>`), choose your **AWS Region** (ideally matching your Snowflake region, such as `ap-south-1`), and keep **Block all public access** enabled.
-3. Click **Create bucket**.
-4. Open the bucket and click **Create folder** -> name it `incoming`.
+### Step 1: Create Database, Table, File Format, and Internal Stage
 
-`[Screenshot Placeholder: S3 bucket created with incoming/ folder]`
+1. Log into your **Snowflake** trial account and open a **Worksheet**.
+2. Run `sql/01_snowflake_setup.sql` to create `INGEST_DB.RAW.TRANSACTIONS`, `CSV_FF`, and `INGEST_DB.RAW.INTERNAL_STAGE`.
 
----
+`[Screenshot Placeholder: Snowflake Worksheet showing sql/01_snowflake_setup.sql success]`
 
-## Step 2: Run Initial Snowflake Setup
+### Step 2: Create Snowpipe
 
-1. Open a **Snowflake Worksheet** using the `ACCOUNTADMIN` role.
-2. Copy `sql/01_snowflake_setup.sql`, replace `<ACCOUNT_ID>` and `<BUCKET>`, and run all statements.
-3. From the `DESC INTEGRATION S3_INT;` result table, copy:
-   - `STORAGE_AWS_IAM_USER_ARN`
-   - `STORAGE_AWS_EXTERNAL_ID`
+1. Run `sql/02_pipe_setup.sql` to create `INGEST_DB.RAW.TXN_PIPE` reading from `@INGEST_DB.RAW.INTERNAL_STAGE`.
 
-`[Screenshot Placeholder: DESC INTEGRATION S3_INT output showing IAM User ARN and External ID]`
+### Step 3: Upload `sample_data/transactions_sample.csv`
 
----
+- **Via Snowsight UI**: Navigate to **Data -> Databases -> INGEST_DB -> RAW -> Stages -> INTERNAL_STAGE -> + Files** and upload `sample_data/transactions_sample.csv`.
+- **Via SnowSQL**:
+  ```sql
+  PUT file://sample_data/transactions_sample.csv @INGEST_DB.RAW.INTERNAL_STAGE AUTO_COMPRESS=TRUE;
+  ```
 
-## Step 3: Create AWS IAM Role and Trust Policy
+`[Screenshot Placeholder: transactions_sample.csv listed inside INTERNAL_STAGE]`
 
-1. Open **AWS Console -> IAM -> Roles -> Create role**.
-2. Select **AWS account -> Another AWS account**:
-   - Temporarily enter your own 12-digit `<ACCOUNT_ID>` (this will be replaced in the trust policy below).
-   - Check **Require external ID** and paste `<STORAGE_AWS_EXTERNAL_ID>` from Step 2.
-3. Name the role `snowflake-s3-role` and create it.
-4. Open `snowflake-s3-role -> Permissions -> Add permissions -> Create inline policy -> JSON`.
-5. Paste the contents of `iam/s3_read_policy.json` (with `<BUCKET>` replaced) and save it as `snowflake-s3-read`.
-6. Open **Trust relationships -> Edit trust policy**, paste `iam/trust_policy.json` (with `<STORAGE_AWS_IAM_USER_ARN>` and `<STORAGE_AWS_EXTERNAL_ID>` replaced), and save.
+### Step 4: Trigger Pipe Refresh and Verify
 
-`[Screenshot Placeholder: IAM role snowflake-s3-role permissions and trust policy]`
+1. Run `sql/03_verify.sql` in Snowflake:
+   - `LIST @INGEST_DB.RAW.INTERNAL_STAGE;`
+   - `ALTER PIPE INGEST_DB.RAW.TXN_PIPE REFRESH;`
+   - `SELECT SYSTEM$PIPE_STATUS('INGEST_DB.RAW.TXN_PIPE');`
+   - `COPY_HISTORY` and `SELECT * FROM INGEST_DB.RAW.TRANSACTIONS;`
+2. Confirm `COPY_HISTORY` shows `LOADED` with `row_count = 5`.
 
----
+`[Screenshot Placeholder: COPY_HISTORY and TRANSACTIONS table showing 5 loaded rows]`
 
-## Step 4: Create Snowflake Stage and Snowpipe
+### Step 5: Cleanup
 
-1. In Snowflake, copy `sql/02_pipe_setup.sql`, replace `<BUCKET>`, and run it.
-2. From `SHOW PIPES LIKE 'TXN_PIPE' IN SCHEMA INGEST_DB.RAW;`, copy the **`notification_channel`** column value (the Snowflake-managed SQS queue ARN).
-
-`[Screenshot Placeholder: SHOW PIPES output showing notification_channel SQS ARN]`
+Run `sql/04_cleanup.sql` when finished.
 
 ---
 
-## Step 5: Configure S3 Event Notification
+## Part 2 (Optional Next Step): AWS S3 + Snowpipe Auto-Ingest (SQS)
 
-1. Open **AWS Console -> S3 -> `<BUCKET>` -> Properties -> Event notifications -> Create event notification**.
-2. Configure:
-   - **Event name**: `snowpipe-auto-ingest`
-   - **Prefix**: `incoming/`
-   - **Event types**: **All object create events**
-   - **Destination**: **SQS queue -> Enter SQS queue ARN** -> paste the `notification_channel` ARN from Step 4.
-3. Click **Save changes**.
+Use this order if you later connect an AWS S3 bucket (`<BUCKET>`) and IAM role (`<ACCOUNT_ID>`):
 
-`[Screenshot Placeholder: S3 Event Notification configured with SQS ARN]`
-
----
-
-## Step 6: Upload Synthetic Sample Data and Verify
-
-1. Upload the synthetic CSV file:
+1. **AWS — Create S3 bucket**: Create `<BUCKET>` (Block all public access ON) with an `incoming/` folder.
+2. **Snowflake — Storage integration**: Replace `<ACCOUNT_ID>` and `<BUCKET>` locally in `sql/aws_s3_auto_ingest.sql`, run the `CREATE STORAGE INTEGRATION S3_INT` and `DESC INTEGRATION S3_INT;` statements as `ACCOUNTADMIN`, and copy `STORAGE_AWS_IAM_USER_ARN` and `STORAGE_AWS_EXTERNAL_ID`.
+3. **AWS — IAM role & trust policy**: Create role `snowflake-s3-role`, attach `iam/s3_read_policy.json` (replace `<BUCKET>`), and update Trust Relationships with `iam/trust_policy.json` using the values from step 2.
+4. **Snowflake — External stage & auto-ingest pipe**: Run the `S3_STAGE`, `TXN_PIPE` (`AUTO_INGEST = TRUE`), and `SHOW PIPES` statements in `sql/aws_s3_auto_ingest.sql`, and copy `notification_channel` (the SQS ARN).
+5. **AWS — S3 event notification**: On `<BUCKET> -> Properties -> Event notifications`, create an event notification on prefix `incoming/` for **All object create events** pointing to the SQS ARN from step 4.
+6. **Upload & verify**:
    ```bash
    ./scripts/upload_to_s3.sh <BUCKET> sample_data/transactions_sample.csv
    ```
-2. Wait 1-2 minutes, then run `sql/03_verify.sql` in Snowflake to confirm:
-   - `SYSTEM$PIPE_STATUS` reports the pipe is running
-   - `COPY_HISTORY` shows status `LOADED` with `row_count = 5`
-   - `SELECT * FROM INGEST_DB.RAW.TRANSACTIONS;` returns the 5 rows
-
-`[Screenshot Placeholder: Snowflake COPY_HISTORY and TRANSACTIONS table showing 5 loaded rows]`
-
----
-
-## Step 7: Cleanup
-
-1. Run `sql/04_cleanup.sql` in Snowflake.
-2. Delete objects in `s3://<BUCKET>/incoming/`, delete `<BUCKET>`, and delete the `snowflake-s3-role` IAM role in AWS.
+   Wait 1-2 minutes, then run `COPY_HISTORY` and `SELECT * FROM INGEST_DB.RAW.TRANSACTIONS;`.

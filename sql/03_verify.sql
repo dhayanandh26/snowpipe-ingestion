@@ -1,5 +1,10 @@
--- Verification queries for Snowpipe auto-ingest.
--- Wait 1-2 minutes after uploading a CSV before checking COPY_HISTORY.
+-- Verification queries for internal-stage Snowpipe ingestion.
+
+-- List staged files
+LIST @INGEST_DB.RAW.INTERNAL_STAGE;
+
+-- Trigger pipe refresh for newly uploaded files in internal stage
+ALTER PIPE INGEST_DB.RAW.TXN_PIPE REFRESH;
 
 -- Pipe status
 SELECT SYSTEM$PIPE_STATUS('INGEST_DB.RAW.TXN_PIPE');
@@ -13,6 +18,3 @@ FROM TABLE(INFORMATION_SCHEMA.COPY_HISTORY(
 
 -- Loaded table rows
 SELECT * FROM INGEST_DB.RAW.TRANSACTIONS;
-
--- Manual reload if auto-ingest is not triggered
--- ALTER PIPE INGEST_DB.RAW.TXN_PIPE REFRESH;
