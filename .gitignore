@@ -1,0 +1,5 @@
+.env
+*.local.sql
+*.local.json
+.DS_Store
+Thumbs.db

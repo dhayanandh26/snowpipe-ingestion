@@ -1,0 +1,5 @@
+-- Run after the project is finished to avoid unnecessary Snowflake storage or pipe charges.
+DROP PIPE IF EXISTS INGEST_DB.RAW.TXN_PIPE;
+DROP STAGE IF EXISTS INGEST_DB.RAW.S3_STAGE;
+DROP INTEGRATION IF EXISTS S3_INT;
+DROP DATABASE IF EXISTS INGEST_DB;
