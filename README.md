@@ -1,5 +1,7 @@
 # snowpipe-ingestion
 
+> **Status:** Setup scripts and SQL are written. Pipeline not yet run end-to-end. Will update this section after running it.
+
 Automated batch ingestion: CSV files uploaded to AWS S3 are loaded into a Snowflake table by Snowpipe (`AUTO_INGEST`). The sample data in `sample_data/transactions_sample.csv` is synthetic.
 
 ## Architecture
